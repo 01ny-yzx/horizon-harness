@@ -3,6 +3,14 @@
 .env.*
 !.env.example
 
+# App-managed connections and atomic writes under a custom user data root
+**/connections/providers.json
+**/connections/search.json
+**/connections/default-model.json
+**/connections/.providers-*
+**/connections/.search-*
+**/connections/.default-model-*
+
 # local MCP configs
 config/mcp_servers.json
 config/mcp_servers.local.json
@@ -44,9 +52,22 @@ frontend/.env.local
 
 # local stores
 memory_store/*.json
-horizon.db
-horizon.db-wal
-horizon.db-shm
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db3
+*.db3-wal
+*.db3-shm
+*.db3-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
 document_store/*.json
 vector_store/*.json
 workspace_store/**

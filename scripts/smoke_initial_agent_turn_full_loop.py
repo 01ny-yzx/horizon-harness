@@ -84,7 +84,13 @@ def test_session_history() -> None:
     assert any(message.get("content") == "我喜欢草莓味。" for message in messages)
     assert any(message.get("content") == "记住了。" for message in messages)
     assert sum(message.get("content") == "我刚才说我喜欢什么味？" for message in messages) == 1
-    assert any("Runtime model identity:" in str(message.get("content") or "") for message in messages)
+    identities = [
+        message["content"] for message in messages
+        if message.get("role") == "system"
+        and "- provider: openai_compatible" in message.get("content", "")
+        and "- model: deepseek-chat" in message.get("content", "")
+    ]
+    assert len(identities) == 1
     assert _stages(llm) == ["initial_agent_turn"]
     assert not any(event.event_type == "initial_agent_turn_failure" for event in captured["trace"].events)
 

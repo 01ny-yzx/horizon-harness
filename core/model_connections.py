@@ -20,6 +20,15 @@ PRESETS_PATH = Path(__file__).resolve().parents[1] / 'providers' / 'connection_p
 _lock = threading.RLock()
 
 
+class ModelUnconfiguredError(ValueError):
+    """The selected connection requires an API key that has not been set."""
+
+    public_message = "请先配置这个服务的 API Key"
+
+    def __init__(self, message: str = public_message) -> None:
+        super().__init__(message)
+
+
 class ModelConnections:
     def __init__(self, root: Path | None = None, runtime_settings=settings):
         self.root = Path(root) if root is not None else build_path_context().user_data_root
@@ -56,6 +65,11 @@ class ModelConnections:
             result[key] = {**result.get(key, {}), **value, 'id': key}
         return result
 
+    def _configured(self, key: str, item: dict) -> bool:
+        return bool(item.get('api_key')) or (
+            self.settings.llm_provider == 'mock' and key == self.default_id
+        )
+
     def public(self, key: str) -> dict:
         item = self.connections().get(key)
         if item is None:
@@ -66,14 +80,14 @@ class ModelConnections:
         return public | {
             'custom': key not in self.presets and key != self.default_id,
             'model_contexts': item.get('model_contexts', {}),
-            'configured': bool(item.get('api_key')) or self.settings.llm_provider == 'mock' and key == self.default_id}
+            'configured': self._configured(key, item)}
 
     def runtime_settings(self, key: str, model: str):
         item = self.connections().get(key)
         if not item or not model.strip():
             raise ValueError('模型服务或模型名称无效')
-        if not self.public(key)['configured']:
-            raise ValueError('请先配置这个服务的 API Key')
+        if not self._configured(key, item):
+            raise ModelUnconfiguredError()
         overrides = {'llm_model': model}
         if not item.get('environment'):
             overrides.update(llm_provider='openai_compatible', llm_extra_body=None)
@@ -137,8 +151,7 @@ class ModelConnections:
 
     def catalog(self) -> list[dict]:
         connections = self.connections()
-        configured = {key: bool(item.get('api_key')) or self.settings.llm_provider == 'mock' and key == self.default_id
-                      for key, item in connections.items()}
+        configured = {key: self._configured(key, item) for key, item in connections.items()}
         result = {}
         for item in json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))['models']:
             key = item['provider_id']

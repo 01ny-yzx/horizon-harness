@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-import inspect
+import json
+import os
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 import sys
 from pathlib import Path
 
@@ -8,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import core.emergency_finalization as emergency_finalization
+from core.memory import Memory
+from providers.mock import MockProvider, assistant_message
 from core.finalization_path import (
     FinalAnswerPathDecision,
     record_final_answer_path_once,
@@ -33,40 +38,31 @@ def test_final_answer_path_is_recorded_once() -> None:
     assert trace.events[-1].data["snapshot_hash"] == "snapshot-smoke"
 
 
-def test_finalization_wiring_rules() -> None:
-    finish_source = inspect.getsource(AgentLoop._finish_with_trace)
-    assert "record_final_answer_path_once" not in finish_source
-    assert "completion_observations" not in finish_source
-
-    run_source = inspect.getsource(AgentLoop.run)
-    direct_adoption = run_source.index('task_state.metadata["direct_agent_prose_adopted"] = True')
-    direct_finish = run_source.index(
-        "return self._finish_with_trace(trace, task_state, candidate_final_answer)",
-        direct_adoption,
+def test_continuation_prose_is_final() -> None:
+    call = SimpleNamespace(
+        id="call_status",
+        function=SimpleNamespace(name="get_workspace_status", arguments="{}"),
     )
-    assert "_build_final_answer_from_task_state_timed" not in run_source[direct_adoption:direct_finish]
-    assert "_build_single_file_read_final_answer_fast_timed" not in run_source[direct_adoption:direct_finish]
-    normal_exit = run_source[direct_adoption:direct_finish]
-    assert "terminal_responder" not in normal_exit
-    assert "isolated_terminal_synthesis" not in normal_exit
-
-    terminal_source = inspect.getsource(AgentLoop._build_final_answer_from_terminal_outcome)
-    assert 'outlet.reason == "partial_outcome_with_policy_block"' in terminal_source
-    assert '"partial_outcome_policy_blocked"' in terminal_source
-    assert "policy_code=outlet.policy_code" in terminal_source
-
-    emergency_source = inspect.getsource(
-        emergency_finalization.build_emergency_finalization
-    )
-    assert "user_input" not in emergency_source
-    assert "user_goal" not in emergency_source
-    assert "task_state" not in emergency_source
-    assert "FinalizationContextSnapshot" in emergency_source
+    provider = MockProvider(responses=[
+        assistant_message("", [call]),
+        assistant_message("Workspace inspected."),
+    ])
+    with TemporaryDirectory() as temp, patch.dict(os.environ, {"HORIZON_USER_DATA_ROOT": temp}):
+        agent = AgentLoop(provider, Memory())
+        assert agent.run("Inspect this workspace") == "Workspace inspected."
+        payload = json.loads(Path(agent.last_trace_path).read_text(encoding="utf-8"))
+    assert [call["options"].stage for call in provider.calls] == ["initial_agent_turn", "agent_continuation"]
+    events = payload["events"]
+    assert any(e["event_type"] == "agent_continuation_result"
+               and e.get("data", {}).get("direct_agent_prose_adopted") for e in events)
+    assert sum(e["event_type"] == "final" for e in events) == 1
+    assert not any(e["event_type"] in {"terminal_responder_llm", "emergency_finalization_started",
+                                      "isolated_terminal_synthesis_output"} for e in events)
 
 
 def main() -> None:
     test_final_answer_path_is_recorded_once()
-    test_finalization_wiring_rules()
+    test_continuation_prose_is_final()
     print("smoke_final_answer_path_consistency ok")
 
 

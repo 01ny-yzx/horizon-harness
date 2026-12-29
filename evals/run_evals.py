@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 import zipfile
-from dataclasses import fields
+from dataclasses import fields, replace
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 from pathlib import Path
@@ -753,7 +753,7 @@ def _run_api_evals() -> list[tuple[str, list[str]]]:
         "/browser/list-links",
         "/browser/click-and-extract",
     }
-    routes = {getattr(route, "path", "") for route in fastapi_app.routes}
+    routes = set(fastapi_app.openapi()["paths"])
     missing = sorted(expected_routes - routes)
     if fastapi_app.title != "Command Line AI Agent API":
         errors.append(f"unexpected app title: {fastapi_app.title}")
@@ -763,8 +763,10 @@ def _run_api_evals() -> list[tuple[str, list[str]]]:
 
     errors = []
     forbidden_routes = {"/sandbox/run-shell", "/sandbox/run-python", "/sandbox/cleanup"}
-    if routes & forbidden_routes:
-        errors.append(f"direct sandbox execution routes remain: {sorted(routes & forbidden_routes)}")
+    with TestClient(fastapi_app) as client:
+        for path in sorted(forbidden_routes):
+            if client.options(path).status_code != 404:
+                errors.append(f"direct sandbox execution route remains: {path}")
     results.append(("api_sandbox_routes_import", errors))
 
     return results
@@ -1054,22 +1056,19 @@ def _run_browser_evals() -> list[tuple[str, list[str]]]:
     results.append(("browser_tools_registered", errors))
 
     errors = []
-    original_channel = settings.browser_channel
-    original_channel_upper = settings.BROWSER_CHANNEL
-    try:
-        object.__setattr__(settings, "browser_channel", "msedge")
-        object.__setattr__(settings, "BROWSER_CHANNEL", "msedge")
+    # A status request normally starts a browser. Exercise the real channel
+    # selection without launching a system app or touching the OS keychain.
+    chrome = replace(settings, browser_enabled=True, browser_channel="chrome", BROWSER_CHANNEL="chrome")
+    with patch("core.browser.settings", chrome), patch("core.browser.sync_playwright") as driver:
+        launcher = driver.return_value.__enter__.return_value.chromium.launch
         status = BrowserManager().get_status()
-        data = status.get("data", {}) if isinstance(status.get("data"), dict) else {}
-        if data.get("browser_channel") != "msedge":
-            errors.append(f"browser_channel not reported: {data}")
-        if data.get("using_system_browser") is not True:
-            errors.append(f"using_system_browser should be true: {data}")
-        if str(status.get("error", "")).startswith("Chromium is not installed for Playwright"):
-            errors.append(f"msedge channel should not require chromium install: {status.get('error')}")
-    finally:
-        object.__setattr__(settings, "browser_channel", original_channel)
-        object.__setattr__(settings, "BROWSER_CHANNEL", original_channel_upper)
+        data = status["data"]
+        if not status["success"] or data["browser_channel"] != "chrome" or not data["using_system_browser"]:
+            errors.append(f"system browser status not reported: {data}")
+        if launcher.call_count != 1 or launcher.call_args.kwargs.get("channel") != "chrome":
+            errors.append("the selected Chrome channel was not passed to Playwright")
+        if launcher.return_value.close.call_count != 1:
+            errors.append("browser status probe did not close its browser")
     results.append(("browser_status_supports_system_channel", errors))
 
     errors = []

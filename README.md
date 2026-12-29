@@ -84,7 +84,7 @@ New conversations use the global default model; existing conversations keep thei
 
 ## Documentation
 
-[User guide](docs/usage.md) · [Development](docs/development.md) · [Architecture](docs/architecture.md)
+[User guide](docs/usage.md) · [Development](docs/development.md) · [Architecture](docs/architecture.md) · [Running tests](docs/development.md#validation)
 
 ## Contributing
 

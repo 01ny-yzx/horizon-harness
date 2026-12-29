@@ -7,12 +7,12 @@
 - **Agent 循环**：处理模型回复、ToolCall、ToolObservation 和后续模型调用。
 - **动态工具面**：根据工具是否可用、访问模式和任务授权决定本轮可以调用的工具。
 - **执行边界**：统一检查 schema、路径、工作目录、URL、SQL、浏览器行为、超时和副作用权限。
-- **可靠执行**：同一 call ID 重复投递时复用已有观察结果，并检测单次模型响应中的重复调用循环。
+- **可靠执行**会在任务内缓存已实际调用的、有副作用的工具结果。只有调用 ID、工具身份和参数都匹配才能复用。单次模型回复中的重复调用另做循环检测。
 - **Durable Session**：用户输入先进入持久化收件箱，再提升为模型可见历史；消息、事件和上下文阶段均由 SQLite 保存。
 - **长短期记忆**：运行时 Memory 负责当前进程上下文，PersistentMemory 保存用户偏好、稳定事实、项目信息、指令和按需引用。
 - **上下文生命周期**：通过 Context Epoch、时间顺序 System 更新和 Durable Compaction 控制长期会话上下文。
 - **显式恢复**：进程重启后可以重新读取 Session，并从确定的持久历史显式继续，不盲目重放状态不确定的工具副作用。
-- **多种入口**：支持 Textual TUI、命令行、FastAPI 服务和 React/Vite Web 界面。
+- **运行入口**包括 Textual 终端界面、命令行和 FastAPI 服务。
 
 ## 执行流程
 
@@ -23,11 +23,30 @@
 -> Prompted：输入进入 canonical session_message
 -> Context Epoch + Session History：重建本轮 Provider Context
 -> LLM 返回普通回复或结构化 ToolCall
--> 权限和 ExecutionBoundary 校验
--> 执行真实工具并持久化 ToolObservation
+-> 整批校验调用 ID，通过后才记录或执行工具调用
+-> 核对工具范围和授权，命中缓存时复用结果
+-> 未命中缓存时，先校验权限和执行边界，再执行工具
+-> 持久化 ToolObservation
 -> LLM 继续调用工具或给出最终回复
 -> Assistant / Synthetic 输出写入 durable Session History
 ```
+
+## 如何跟踪一次请求
+
+`core/session_runner.py` 负责领取持久化输入，并应用接收消息时记录的权限。`core/loop.py` 中的 `AgentLoop._run_request` 负责编排单个任务。下表列出 `core/agent/` 中各模块的职责。
+
+| 阶段 | 模块 | 职责 |
+| --- | --- | --- |
+| 共享数据 | `contracts.py` | 在各阶段间传递请求、任务状态、工具范围和模型回复 |
+| 首轮回复 | `initial.py`、`retry.py`、`simple_chat.py` | 初始化任务并处理首轮回复，首轮工具调用沿用已开启的会话步骤 |
+| 后续轮次 | `continuation.py`、`scope.py`、`prompts.py` | 选择工具、构建提示、处理上下文压缩和超限重试 |
+| 工具执行 | `batch.py`、`dispatch.py` | 核对工具范围并登记授权。匹配已缓存的调用时复用结果，实际执行前检查权限和执行边界。 |
+| 工具结果 | `observations.py`、`effects.py`、`capabilities.py` | 记录工具返回值、更新任务证据、刷新受影响的运行状态 |
+| 回答与记录 | `responses.py`、`terminal.py`、`tracing.py` | 处理普通回复、步数上限和终止回复，记录诊断信息 |
+
+同一条模型回复里的工具调用 ID 必须非空、互不重复。任意一条不符合要求，整批都不执行，也不写入会话历史。系统会在原有工具和权限范围内让模型纠正一次。若 ID 仍然无效，当前任务失败，排队消息保留。之前已执行的操作仍有记录，后续回复再次投递同一 ID 时按上面的复用规则处理。
+
+`core/state.py` 的 `TaskState.outcome_status` 表示单个任务的结果。缺少证据时记录为 `incomplete_evidence`。任务失败会停止本次队列处理，保留尚未执行的消息。`core/session_run_status.py` 将整次运行归为 `completed`、`failed` 或 `interrupted`，并提供可公开的错误码。例如，缺少模型配置时根据 `ModelUnconfiguredError` 返回 `model_unconfigured`，修改提示语不会改变判断。
 
 ## 会话、记忆与恢复
 
@@ -90,11 +109,12 @@ Horizon 明确区分运行时上下文、会话历史和长期记忆，避免把
 | `tools/` | 本地工具实现、Schema、注册表和风险元数据 |
 | `providers/` | OpenAI-compatible 模型适配层 |
 | `api/` | FastAPI 接口 |
-| `tui/` | 自动管理本地服务的终端交互界面 |
-| `frontend/` | React/Vite Web 界面 |
+| `tui/` | 终端交互与本地服务管理。`model_menu.py` 处理模型选择，`transcript_rows.py` 生成消息显示行 |
+| `frontend/` | 产品介绍和下载官网 |
 | `mcp_servers/` | 仓库内置的本地 MCP Server |
 | `cloud_mcp/` | Cloud MCP 预览基础设施 |
-| `scripts/` | Smoke、审计和运行脚本 |
+| `scripts/` | 启动、打包、审计和集成检查，通过 `run_checks.py` [运行测试](development.zh-CN.md#验证) |
+| `tests/` | 运行逻辑、终端界面、打包和检查工具的单元测试 |
 | `evals/` | 行为 Eval |
 
 ## 当前版本边界
@@ -103,7 +123,7 @@ Horizon 明确区分运行时上下文、会话历史和长期记忆，避免把
 - Cloud MCP 仍处于预览搭建阶段，远程工具执行尚未开放。
 - `/chat` 是 durable admission 接口：返回 `session_id`、`message_id` 和 `admitted_seq`，不等待或返回最终模型答案。默认 `resume=true` 时只负责唤醒后台 Session execution。
 - CLI 使用 `prompt(resume=False) -> resume()` 同步等待当前 Session drain，再读取并打印本轮最终输出；这与 API admission 语义有意区分。
-- Session API 提供 create、list、get、context、有限 event history、active、resume、interrupt，以及 `/session/{id}/events` SSE 订阅。
+- [会话 API](development.zh-CN.md#本地-api) 支持历史查询、队列控制、模型选择、会话删除和 `/session/{id}/events` SSE 订阅。
 - TUI 支持模型文字流式显示和执行状态。完成消息仍写入原有 Session 历史；瞬时 token 使用有界内存缓冲，重连缺口通过持久化快照恢复。暂不提供 WebSocket。
 - 进程重启后不会自动扫描或续跑旧 Session；Provider stream 和状态不确定的 Tool side effect 不会自动重放。
 - Sandbox 是带权限、超时和输出限制的宿主机子进程执行器，不是容器或操作系统级隔离环境。

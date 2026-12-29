@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
+from contextlib import redirect_stderr
+from io import StringIO
+from unittest.mock import patch
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -85,17 +89,33 @@ def test_task_and_latest_trace_files() -> None:
 
 
 def test_runtime_and_api_wiring() -> None:
-    loop_source = (ROOT / "core" / "loop.py").read_text(encoding="utf-8")
-    api_source = (ROOT / "api" / "routes" / "chat.py").read_text(encoding="utf-8")
-    assert "metrics_data = metrics.summary()" in loop_source
-    assert "data=metrics_data" in loop_source
-    assert "trace.complete(final_answer)" in loop_source
-    assert "trace.save_task_files" in loop_source
-    assert "last_trace_save_error" in loop_source
-    assert "Trace Save Warning" in loop_source
-    assert "file=sys.stderr" in loop_source
-    assert "agent.last_trace_id" in api_source
-    assert 'trace_id = "agent_trace_latest"' not in api_source
+    from api.routes.chat import chat
+    from api.schemas import ChatRequest
+    from core.loop import AgentLoop
+    from core.memory import Memory
+    from providers.mock import MockProvider, assistant_message
+
+    with TemporaryDirectory() as temp, patch.dict(os.environ, {"HORIZON_USER_DATA_ROOT": temp}):
+        agent = AgentLoop(MockProvider(responses=[assistant_message("ok")]), Memory())
+        assert agent.run("hello") == "ok"
+        saved = Path(agent.last_trace_path)
+        payload = json.loads(saved.read_text(encoding="utf-8"))
+        assert saved.read_bytes() == Path(agent.last_trace_latest_path).read_bytes()
+        assert payload["task_id"] == agent.last_trace_id and payload["completed_at"]
+        metrics = [e["data"] for e in payload["events"] if e["event_type"] == "runtime_metrics"]
+        assert len(metrics) == 1 and metrics[0]["total_ms"] >= 0
+
+        # Admission happens before execution, so it cannot return an earlier task's trace.
+        admitted = chat(ChatRequest(message="queue this", resume=False))
+        assert admitted.success and admitted.message_id and admitted.admitted_seq
+        assert admitted.trace_id is None and admitted.answer is None
+
+        warning = StringIO()
+        with patch.object(AgentTrace, "save_task_files", side_effect=OSError("disk full")), redirect_stderr(warning):
+            assert agent.run("hello again") == "ok"
+        assert agent.last_trace_id != payload["task_id"]
+        assert "disk full" in agent.last_trace_save_error
+        assert "Trace Save Warning" in warning.getvalue()
 
 
 def main() -> None:

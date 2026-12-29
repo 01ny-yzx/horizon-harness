@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import sys
-from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MethodType, SimpleNamespace
@@ -16,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from core.agent_access_policy import access_mode_scope as _access_mode
 from core.execution_boundary import evaluate_tool_execution_boundary
 from core.exact_tool_call_loop_guard import ExactToolCallLoopState
 from core.loop import AgentLoop
@@ -73,19 +72,6 @@ def _register(state: TaskState, envelope: ToolCallEnvelope) -> None:
         raw_arguments=envelope.raw_arguments,
     )
     assert decision.allowed, decision
-
-
-@contextmanager
-def _access_mode(value: str):
-    previous = os.environ.get("AGENT_ACCESS_MODE")
-    os.environ["AGENT_ACCESS_MODE"] = value
-    try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop("AGENT_ACCESS_MODE", None)
-        else:
-            os.environ["AGENT_ACCESS_MODE"] = previous
 
 
 def test_distinct_identical_calls_in_one_batch() -> None:

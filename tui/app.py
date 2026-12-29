@@ -24,7 +24,7 @@ from tui.terminal_colors import TerminalBackground, color_driver, message_backgr
 from tui.pickers import ConnectionForm, SelectionPicker, SearchConfigForm
 from tui.session_history import SessionHistoryPicker
 from tui.options import KeyboardOptionList
-from tui.model_menu import PROVIDER_NAMES, PROVIDER_ORDER, visible_provider_ids
+from tui.model_menu import CatalogModel, ModelSelection, model_choices, provider_rows, saved_model_rows
 from tui.welcome import WelcomeScreen, render_home_logo
 from tui.session_tabs import SessionTabBar, SessionTabState
 from tui.tab_layout import TabLayoutStore
@@ -39,7 +39,7 @@ from tui.shortcut_settings import ShortcutSettings, KeyCapture
 from tui.queue_panel import PendingQueue, QueueConfirm
 from tui.workspace_hint import workspace_hint
 from tui.version import __version__
-from tui.transcript_outcomes import presentation_messages
+from tui.transcript_rows import Answer, AnswerMeta, Outcome, ToolDetail, UserMessage, prepare_transcript
 from tui.i18n import LANGUAGES, Preferences, help_text, translate
 
 
@@ -989,22 +989,17 @@ class HorizonApp(App):
         except Exception:
             self.notify('无法读取模型列表，请检查本地服务', severity='error')
 
-    def _show_saved_models(self, catalog: dict, selected: dict, context: tuple):
+    def _show_saved_models(self, catalog: dict, selected: ModelSelection, context: tuple):
         if self.busy or context != (self.session_id, self._generation):
             return
-        recent = [row for row in catalog.get('recent', []) if row.get('configured')]
-        back = lambda: self._show_saved_models(catalog, selected, context)
-        if not recent:
+        rows = saved_model_rows(catalog.get('recent', []), selected, self.tr)
+        if not rows:
             self._show_model_providers(catalog['models'], selected, context)
             return
-        rows = []
-        for row in recent:
-            current = row['connection_id'] == selected['connection_id'] and row['model'] == selected['model']
-            brand = PROVIDER_NAMES.get(row['connection_id'], row['provider'])
-            rows.append({**row, 'current': current,
-                         'label': ('✓ ' if current else '  ') + brand + ' · ' + row['model']})
-        rows.sort(key=lambda row: (PROVIDER_ORDER.get(row['connection_id'], len(PROVIDER_ORDER)), not row['current']))
-        rows.append({'id': '__add_model__', 'label': self.tr('＋ 添加模型')})
+
+        def back():
+            self._show_saved_models(catalog, selected, context)
+
         def picked(row):
             if row is None or self.busy or context != (self.session_id, self._generation):
                 return
@@ -1014,28 +1009,11 @@ class HorizonApp(App):
                 self._spawn(self._model_picked(row))
         self.push_screen(SelectionPicker(self.tr('已保存的模型'), rows, models=True), picked)
 
-    def _show_model_providers(self, models: list[dict], selected: dict, context: tuple, *, back=None):
+    def _show_model_providers(self, models: list[CatalogModel], selected: ModelSelection, context: tuple, *, back=None):
         if self.busy or context != (self.session_id, self._generation):
             return
-        groups: dict[str, list[dict]] = {}
-        for row in models:
-            groups.setdefault(row['connection_id'], []).append(row)
-        rows = []
-        visible = visible_provider_ids(groups, selected['connection_id'])
-        for key, group in groups.items():
-            if key not in visible:
-                continue
-            name = PROVIDER_NAMES.get(key, group[0]['provider'])
-            group = [{**row, 'provider': name} for row in group]
-            group.sort(key=lambda row: (row['model'] != selected['model'], row['model'].casefold()))
-            current = key == selected['connection_id']
-            rows.append({**group[0], '_models': group, 'current': current,
-                         'label': f"{'✓' if current else ' '} {group[0]['provider']}" +
-                                  ('  · ' + self.tr('已配置') if group[0]['configured'] else '')})
-        rows.sort(key=lambda row: (PROVIDER_ORDER.get(row['connection_id'], len(PROVIDER_ORDER)),
-                                   row['connection_id'] != selected['connection_id'], not row['configured'],
-                                   row['provider'].casefold()))
-        rows.append({'id': '__custom__', 'label': self.tr('＋ 自定义服务'), 'configured': False})
+        rows = provider_rows(models, selected, self.tr)
+
         def picked(row):
             if self.busy or context != (self.session_id, self._generation):
                 return
@@ -1046,9 +1024,8 @@ class HorizonApp(App):
             if row['id'] == '__custom__' or row.get('_configure'):
                 self._spawn(self._model_picked(row))
                 return
-            choices = [{**item, 'label': ('✓ ' if item['connection_id'] == selected['connection_id'] and
-                                        item['model'] == selected['model'] else '  ') + item['model']}
-                       for item in row['_models']]
+            choices = model_choices(row['_models'], selected)
+
             def model_picked(choice):
                 if self.busy or context != (self.session_id, self._generation):
                     return
@@ -1329,52 +1306,24 @@ class HorizonApp(App):
 
     async def _populate_context(self, messages: list[dict]) -> None:
         host = self.query_one("#messages", Vertical)
-        if self._pending_user_message is not None:
-            pending_id = self._pending_user_message["id"]
-            if any(message.get("id") == pending_id for message in messages):
-                self._pending_user_message = None
-            else:
-                messages = [*messages, self._pending_user_message]
-        messages = [m for m in messages if not (m.get('type') == 'user' and m.get('delivery_state') == 'pending' and m.get('delivery') == 'queue')]
-        messages = presentation_messages(messages)
+        content = prepare_transcript(messages, self._pending_user_message)
+        self._pending_user_message = content.pending
         await host.remove_children()
-        self._last_transcript_status = messages[-1].get('status') if messages and messages[-1].get('type') == 'run_status' else None
-        turn_started = None
-        last_user_index = max((i for i, item in enumerate(messages) if item.get("type") == "user"), default=-1)
-        for index, message in enumerate(messages):
-            kind, data = message.get("type"), message
-            if kind == "user":
-                turn_started = data.get("time", {}).get("created", data.get("time_created"))
-                await host.mount(self._user_message_widget(data, pending=data is self._pending_user_message))
-            elif kind == 'run_status':
-                label = self.tr('已中断' if data.get('status') == 'interrupted' else '执行失败')
-                role = 'warning' if data.get('status') == 'interrupted' else 'error'
-                outcome = Static(label, classes='run-outcome semantic-' + role, markup=False)
-                outcome.styles.color = semantic_color(role, self._home_logo_dark)
+        self._last_transcript_status = content.last_status
+        for row in content.rows(self.tr):
+            if isinstance(row, UserMessage):
+                await host.mount(self._user_message_widget(row.message, pending=row.message is self._pending_user_message))
+            elif isinstance(row, Outcome):
+                outcome = Static(row.label, classes='run-outcome semantic-' + row.role, markup=False)
+                outcome.styles.color = semantic_color(row.role, self._home_logo_dark)
                 await host.mount(outcome)
-            elif kind in {"assistant", "synthetic"}:
-                parts = data.get("content", []) if kind == "assistant" else [{"type": "text", "text": data.get("text", "")}]
-                if not parts:
-                    continue
-                for part in parts:
-                    if part.get("type") == "text" and part.get("text"):
-                        await host.mount(Markdown(part["text"], classes="answer"))
-                    elif part.get("type") == "tool":
-                        state = part.get("state", {})
-                        detail = json.dumps(state, ensure_ascii=False, indent=2)
-                        if len(detail) > 6000:
-                            detail = detail[:6000] + "\n" + self.tr("…（完整结果保存在会话记录中）")
-                        await host.mount(ToolRow(part.get('name', self.tr('工具')), state.get('status', ''),
-                                                 detail, dark=self._home_logo_dark))
-                if not data.get('error') and data.get("finish") in {"stop", "length"} and (not self.busy or index < last_user_index):
-                    model = data.get("model")
-                    completed = data.get("time", {}).get("completed")
-                    has_text = any(part.get("type") == "text" and part.get("text") for part in parts)
-                    if isinstance(model, str) and model and has_text:
-                        detail = model
-                        if isinstance(turn_started, (int, float)) and isinstance(completed, (int, float)):
-                            detail += f" · {max(0, completed - turn_started) / 1000:.1f}s"
-                        await host.mount(Static(Text(detail), classes="answer-meta"))
+            elif isinstance(row, Answer):
+                await host.mount(Markdown(row.text, classes="answer"))
+            elif isinstance(row, ToolDetail):
+                await host.mount(ToolRow(row.name, row.status, row.detail, dark=self._home_logo_dark))
+            elif isinstance(row, AnswerMeta) and (not self.busy or not row.latest_turn):
+                await host.mount(Static(Text(row.text), classes="answer-meta"))
+
     def _user_message_widget(self, message: dict, *, pending: bool = False) -> Static:
         widget = Static(Text("› " + message.get("text", "")),
                         classes="user-message pending-user" if pending else "user-message")

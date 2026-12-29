@@ -31,7 +31,7 @@ from core.session_message import SessionMessage, create_session_message_id
 from core.session_message_updater import COMPACTION_ENDED, PROMPTED
 from core.session_projector import COMPACTION_STARTED
 from core.session_execution import SessionExecution
-from core.session_runner import SessionRunner
+from core.session_runner import SessionRunner, SessionWorkItemFailed
 from core.session_runtime_projection import project_session_history
 from core.system_context import SystemContext, SystemContextSource, UNAVAILABLE
 from providers.base import LLMChatResult, LLMUsage
@@ -574,7 +574,12 @@ def test_service_unavailable_does_not_compact(root: Path) -> None:
     )
     service = SessionService(agent.workspace.database_path, execution=execution)
     service.prompt(agent.session_id, "current", resume=False)
-    execution.resume(agent.session_id)
+    try:
+        execution.resume(agent.session_id)
+    except SessionWorkItemFailed:
+        pass
+    else:
+        raise AssertionError("A failed provider request must stop the queue")
     events = service.events.read_aggregate(agent.session_id)
     assert provider.initial_calls == 1
     assert not any(

@@ -22,8 +22,9 @@ def test_neutral_browser_and_research_prompts() -> None:
     assert "research fallback" not in browser
     assert "fetch_url" not in browser
     assert "browser fallback" not in research
-    assert "rendered-page" in research
-    assert "scoped schemas" in browser
+    assert "web_search" in research and "fetch_url" in research
+    assert "browser tools" in research and "offline" in research
+    assert "rendered pages" in browser and "current browser tools" in browser
 
 
 def test_file_output_text_heuristics_are_removed() -> None:

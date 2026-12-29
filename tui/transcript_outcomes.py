@@ -38,9 +38,14 @@ def presentation_messages(messages: list[dict]) -> list[dict]:
         result.extend(visible)
 
     for message in messages:
-        if message.get('type') == 'user' and turn:
-            flush()
-            turn = []
+        if message.get('type') == 'user':
+            # A queued prompt belongs to the queue panel until admitted. It
+            # must not split a diagnostic from its durable outcome.
+            if message.get('delivery') == 'queue' and message.get('delivery_state') == 'pending':
+                continue
+            if turn:
+                flush()
+                turn = []
         turn.append(message)
     if turn:
         flush()

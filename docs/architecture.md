@@ -7,12 +7,12 @@
 - **Agent loop:** model responses, ToolCalls, ToolObservations, and continuation turns.
 - **Dynamic tool surface:** tools are exposed according to availability, access mode, and task grants.
 - **Execution boundary:** centralized checks for schemas, paths, working directories, URLs, SQL, browser actions, timeouts, and side effects.
-- **Reliable dispatch:** repeated delivery of the same call ID replays its prior observation, while response-scoped repetition is checked for loops.
+- **Reliable dispatch** caches observations of side-effecting tools after dispatch within a task. Replay requires the same call ID, tool identity and arguments. A separate check detects loops within one response.
 - **Durable sessions:** input enters a persistent inbox before it is promoted into model-visible history; messages, events, and context epochs are stored in SQLite.
 - **Short- and long-term memory:** runtime Memory serves the current process, while PersistentMemory stores preferences, stable facts, project knowledge, instructions, and on-demand references.
 - **Context lifecycle:** Context Epochs, chronological System updates, and durable Compaction control long-running model context.
 - **Explicit recovery:** a process can reopen existing sessions and continue from committed history without blindly replaying uncertain tool side effects.
-- **Multiple entry points:** Textual terminal UI, command-line, FastAPI, and a React/Vite web interface.
+- **Entry points** include the Textual terminal UI, command line and FastAPI service.
 
 ## Execution flow
 
@@ -23,11 +23,30 @@ User input
 -> Prompted: promote the input into canonical session_message
 -> Context Epoch + Session History: rebuild Provider context
 -> LLM returns prose or structured ToolCalls
--> permission and ExecutionBoundary validation
--> real tool dispatch and durable ToolObservation
+-> validate all call IDs in the reply before recording or executing any call
+-> tool scope and grant checks, reuse a matching cached observation if available
+-> on a cache miss, validate permissions and execution boundaries before dispatch
+-> durable ToolObservation
 -> LLM continuation or final response
 -> durable Assistant or Synthetic Session output
 ```
+
+## Following a request in the code
+
+`core/session_runner.py` claims durable input and applies the access mode recorded at admission. `AgentLoop._run_request` in `core/loop.py` coordinates one work item. The modules below live in `core/agent/`.
+
+| Stage | Modules | Responsibility |
+| --- | --- | --- |
+| Shared data | `contracts.py` | Carry the request, task state, tool scope and provider response between stages |
+| First response | `initial.py`, `retry.py`, `simple_chat.py` | Prepare the task and handle the first reply. A pending tool turn keeps its original session step. |
+| Further turns | `continuation.py`, `scope.py`, `prompts.py` | Select visible tools, build prompts, handle compaction and retry context overflow |
+| Tool execution | `batch.py`, `dispatch.py` | Check the tool scope and register grants. Reuse matching cached results. Check permissions and execution boundaries before invoking a tool. |
+| Tool results | `observations.py`, `effects.py`, `capabilities.py` | Record observations, update task evidence and refresh affected runtime state |
+| Answer and trace | `responses.py`, `terminal.py`, `tracing.py` | Finish prose, handle step limits and terminal replies, and record diagnostics |
+
+Every call in one model reply needs a non-empty, unique ID. If one is missing or repeated, Horizon rejects the whole batch before it reaches session history or any tool. The model gets one chance to correct the reply with the same tools and permissions. If the corrected IDs are still invalid, the work item fails and queued inputs remain pending. Earlier completed actions stay in history. A later reply may reuse an ID under the replay rules above.
+
+`TaskState.outcome_status` in `core/state.py` describes one work item. Missing evidence becomes `incomplete_evidence`. A failed item stops the current drain and leaves queued messages pending. `core/session_run_status.py` maps the overall run to `completed`, `failed` or `interrupted` with public error codes. For example, `ModelUnconfiguredError` maps to `model_unconfigured` regardless of the text displayed to the user.
 
 ## Sessions, memory, and recovery
 
@@ -91,11 +110,12 @@ The local tool set covers:
 | `tools/` | Local tool implementations, schemas, registry, and risk metadata |
 | `providers/` | OpenAI-compatible model adapter |
 | `api/` | FastAPI service |
-| `tui/` | Terminal interface with automatic local-service lifecycle |
-| `frontend/` | React/Vite web interface |
+| `tui/` | Terminal UI and local service lifecycle. `model_menu.py` handles model choices and `transcript_rows.py` builds display rows. |
+| `frontend/` | Public product and download website |
 | `mcp_servers/` | Repository-provided local MCP servers |
 | `cloud_mcp/` | Preview Cloud MCP infrastructure |
-| `scripts/` | Smoke, audit, and launch scripts |
+| `scripts/` | Launch, packaging, audit and smoke scripts. [Run the checks](development.md#validation) with `run_checks.py`. |
+| `tests/` | Unit tests for runtime contracts, terminal behavior, packaging and the check runner |
 | `evals/` | Behavioral evals |
 
 ## Current boundaries
@@ -104,7 +124,7 @@ The local tool set covers:
 - Cloud MCP remains preview infrastructure; remote tool execution is not enabled.
 - `/chat` is a durable admission endpoint. It returns `session_id`, `message_id`, and `admitted_seq` instead of waiting for a final model answer. With the default `resume=true`, it only wakes background Session execution.
 - The CLI intentionally uses `prompt(resume=False) -> resume()` to wait for the Session drain and print the current turn's final output.
-- Session APIs expose create, list, get, context, finite event history, active, resume, interrupt, and SSE subscriptions at `/session/{id}/events`.
+- The [Session API](development.md#local-api) supports history, queue controls, model selection, session deletion and SSE subscriptions at `/session/{id}/events`.
 - The TUI streams model text and execution status. Completed messages remain in durable Session history; transient tokens use a bounded in-memory journal, with durable snapshots for expired reconnect cursors. WebSocket is not implemented.
 - Process startup does not scan or resume old Sessions. Provider streams and uncertain Tool side effects are never replayed automatically.
 - The sandbox is a bounded host subprocess executor with permission, timeout, and output controls. It is not container or operating-system isolation.

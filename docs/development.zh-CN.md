@@ -29,6 +29,8 @@ curl -X POST http://127.0.0.1:8000/chat \
 | GET / POST | `/session` | 列出 / 创建会话 |
 | GET | `/session/active` | 当前进程正在执行的会话 |
 | GET | `/session/{id}` | 会话身份与保存的目录 |
+| DELETE | `/session/{id}` | 删除空闲会话，执行中返回 409 |
+| GET / PUT | `/session/{id}/model` | 查看模型选择，或在空闲时切换连接和模型 |
 | GET | `/session/{id}/context` | 规范的模型可见消息 |
 | GET | `/session/{id}/transcript` | 面向用户的消息与结果 |
 | GET | `/session/{id}/history` | 持久化事件历史 |
@@ -43,15 +45,14 @@ curl -X POST http://127.0.0.1:8000/chat \
 
 ## Web 界面
 
-`frontend` 是 Horizon 产品与下载官网，独立运行，不需要启动 API：
+`frontend` 是 Horizon 产品与下载官网，独立运行，无需启动 API。
 
 ```bash
-cd frontend
-npm install
-npm run dev
+npm ci --prefix frontend
+npm run dev --prefix frontend
 ```
 
-官网开发需要 Node.js 22.12+，执行 `npm run build` 生成 `frontend/dist` 静态页面。旧 Agent GUI 已移除；官网只读取公开的 GitHub 发布信息，不访问本地 API Key 或会话。详见[官网说明](../frontend/README.md)。
+官网开发需要 Node.js 22.12+，执行 `npm run build --prefix frontend` 生成 `frontend/dist` 静态页面。官网只读取公开的 GitHub 发布信息，不访问本地 API Key 或会话。详见[官网说明](../frontend/README.md)。
 
 ## 原有 CLI
 
@@ -66,7 +67,7 @@ python main.py
 通常在 TUI 内配置模型和搜索即可，无需编辑 `.env`。开发和高级配置可以：
 
 ```bash
-cp .env.example .env
+test -f .env || cp .env.example .env
 ```
 
 密钥只保留在被忽略的本地 `.env` 或应用连接文件中。完整配置以 [`.env.example`](../.env.example) 为准。
@@ -79,11 +80,12 @@ cp .env.example .env
 | `API_AUTH_ENABLED`、`API_KEYS` | 服务 API 认证 |
 | `HORIZON_USER_DATA_ROOT` | 覆盖本地数据目录 |
 | `WEB_SEARCH_PROVIDER` | 搜索服务选择 |
+| `BROWSER_CHANNEL` | 填 `chrome` 使用已安装的 Google Chrome，留空使用 Playwright Chromium |
 | `MCP_ENABLED` | 可选的本地 MCP 管理与运行配置 |
 
 已有本地 MCP 生命周期、注册表等基础设施，不等于模型现在能调用任意 MCP 工具：AgentLoop 的常规工具面来自仓库本地 Schema。Cloud MCP 仍为预览基础设施，不能将这些描述为完整的远程工具执行支持。
 
-可选浏览器工具需要：
+使用浏览器工具时需安装 Playwright。若使用本机 Chrome，可以跳过第二条命令。
 
 ```bash
 python -m pip install -r requirements-browser.txt
@@ -92,26 +94,27 @@ python -m playwright install chromium
 
 ## 验证
 
-仓库安全检查：
+需要 Python 3.11 或更高版本和 Git。开发时在仓库根目录运行第一条命令，提交 Pull Request 前再运行完整检查和 Git 检查。
 
 ```bash
+python scripts/run_checks.py
+python scripts/run_checks.py --full
 python scripts/check_git_safety.py
+git diff --check
 ```
 
-部分离线 TUI 检查：
+快速检查会发现 `tests/test_*.py` 下的单元测试，并覆盖队列、首轮调用、最终回答、宿主权限和终端界面。完整检查还会执行其余 `scripts/smoke_*.py` 源码检查和[行为评估](../evals/run_evals.py)。独立包下载和安装渠道两项测试需要先构建安装包，由 [native-bundles.yml](../.github/workflows/native-bundles.yml) 单独运行。
+
+每项检查都使用临时源码副本、主目录和数据目录。运行器排除本地凭据，拦截 Python 对外网络连接，允许本机回环连接。浏览器评估模拟 Playwright，无需启动真实浏览器或配置模型密钥。任意子进程仍运行在宿主系统中。
+
+[持续集成](../.github/workflows/checks.yml) 使用 Python 3.11 和 `requirements.txt` 跑快速检查，使用 Python 3.12 和固定版本的运行依赖跑完整检查，使用 Node.js 22 构建官网并测试 npm 安装器。在新的 Python 3.12 虚拟环境中运行以下命令，即可复现完整的 Python 检查。
 
 ```bash
-python -m unittest scripts.smoke_tui_ui scripts.smoke_tui_queue scripts.smoke_tui_shortcuts scripts.smoke_tui_copy_selection -q
+python -m pip install -r requirements.txt -c requirements-constraints-py312.txt
+python scripts/run_checks.py --full
 ```
 
-持久化队列与会话检查：
-
-```bash
-PYTHONPATH=. python scripts/smoke_session_queue_controls.py
-PYTHONPATH=. python scripts/smoke_session_runtime.py
-```
-
-测试主要组织为 `scripts/smoke_*.py`，并非一个覆盖全部检查的 pytest 测试集。选择更广的检查前，先核对脚本环境和可选依赖。行为评估入口为 [evals/run_evals.py](../evals/run_evals.py)。
+[依赖约束文件](../requirements-constraints-py312.txt) 记录了通过验证的 Python 3.12 运行依赖及其更新命令。浏览器和打包依赖按需安装。导出的源码压缩包中也能运行快速和完整检查，Git 检查需在原仓库中执行。
 
 ## 贡献与安全
 

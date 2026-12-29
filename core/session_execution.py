@@ -9,7 +9,10 @@ import threading
 
 from core.database import DatabaseService, get_database_service
 from core.session import SessionInfo
+from core.session_event import SessionEventPublisher
+from core.session_live import session_live
 from core.session_run_coordinator import SessionRunCoordinator
+from core.session_run_status import RUN_FINISHED, RunOutcome, run_outcome
 from core.session_runner import SessionRunner
 from core.session_store import SessionStore
 
@@ -57,7 +60,6 @@ class SessionExecution:
         force: bool,
         cancelled: threading.Event,
     ) -> None:
-        from core.session_live import session_live
         from providers.streaming import live_stream
 
         model_failed = False
@@ -70,8 +72,7 @@ class SessionExecution:
                 model_failed = False
             session_live.publish(session_id, kind, data)
 
-        status = "completed"
-        error: dict[str, str] | None = None
+        failure: BaseException | None = None
         emit("run.started", {})
         try:
             with live_stream(emit, cancelled):
@@ -79,36 +80,26 @@ class SessionExecution:
                 runner = self._runner_resolver(session)
                 runner.run(session.id, force, cancelled)
         except BaseException as exc:
-            status = "interrupted" if cancelled.is_set() else "failed"
-            if status == "failed":
-                from core.system_context import SystemContextInitializationBlocked
-
-                error = (
-                    {"code": "system_context_unavailable",
-                     "message": "无法加载本地记忆或项目指令，请检查本地数据与文件权限"}
-                    if isinstance(exc, SystemContextInitializationBlocked)
-                    else {"code": "execution_failed", "message": "运行器执行出错，请检查本地配置与日志"}
-                )
-                if isinstance(exc, ValueError) and str(exc) == '请先配置这个服务的 API Key':
-                    error = {'code': 'model_unconfigured', 'message': '请先配置这个服务的 API Key'}
-                logging.getLogger(__name__).exception("Session execution failed")
+            failure = exc
+            if not cancelled.is_set():
+                logging.getLogger(__name__).error("Session execution failed (%s)", type(exc).__name__)
             raise
         finally:
-            if cancelled.is_set():
-                status = "interrupted"
-            elif model_failed:
-                status = "failed"
-                error = {"code": "provider_failed", "message": "模型调用失败，请检查模型配置、连接和服务状态"}
-            outcome = {"status": status, **({"error": error} if error else {})}
-            try:
-                if status in {'failed', 'interrupted'}:
-                    from core.session_event import SessionEventPublisher
-                    from core.session_run_status import RUN_FINISHED
-                    SessionEventPublisher(database=self.store.database).publish(
-                        aggregate_id=session_id, event_type=RUN_FINISHED,
-                        data={'session_id': session_id, **outcome})
-            finally:
-                emit("run.ended", outcome)
+            outcome = run_outcome(
+                cancelled=cancelled.is_set(), model_failed=model_failed, failure=failure,
+            )
+            self._publish_outcome(session_id, outcome)
+
+    def _publish_outcome(self, session_id: str, outcome: RunOutcome) -> None:
+        try:
+            if outcome["status"] in {"failed", "interrupted"}:
+                SessionEventPublisher(database=self.store.database).publish(
+                    aggregate_id=session_id,
+                    event_type=RUN_FINISHED,
+                    data={"session_id": session_id, **outcome},
+                )
+        finally:
+            session_live.publish(session_id, "run.ended", outcome)
 
     @staticmethod
     def _default_runner_resolver(session: SessionInfo) -> SessionRunner:

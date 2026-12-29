@@ -36,8 +36,8 @@ class VisualHierarchyContracts(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(paragraph.rich_style.bold)
                 self.assertTrue(any('important conclusion' in s.text and s.style.bold for s in segments(paragraph)))
                 hint = segments(app.query_one('#composer-hint'))
-                self.assertTrue(any('test-model' in s.text and not s.style.dim for s in hint))
-                self.assertTrue(any('/ commands' in s.text and s.style.dim for s in hint))
+                self.assertTrue(any('test-model' in s.text and s.style.bold and not s.style.dim for s in hint))
+                self.assertTrue(any('◆' in s.text and s.style.dim for s in hint))
                 active = app.query_one('.active-tab .tab-label')
                 self.assertTrue(any(s.style and s.style.bold and
                                     (s.style.color is None or s.style.color.is_default)

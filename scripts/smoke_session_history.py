@@ -585,6 +585,7 @@ def test_agent_loop_projects_provider_and_tool_history(root: Path) -> None:
             blocked_agent.session_id,
             "switch away",
             resume=False,
+            access_mode="full_access",
         )
         assert blocked_execution.resume(blocked_agent.session_id) is None
         blocked_messages = SessionStore(

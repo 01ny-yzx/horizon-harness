@@ -26,8 +26,10 @@ def main() -> None:
     )
     source = _text(initial) + "\n" + _text(continuation)
     lowered = source.lower()
-    for phrase in ("explicit absolute path", "project-relative path", "ask when an existing file location is unknown"):
+    for phrase in ("explicit absolute path", "project-relative path", "existing file location"):
         assert phrase in lowered, phrase
+    # Resolve within scope first. Ask the user if ambiguity remains.
+    assert lowered.index("read/search tools") < lowered.index("ask only if it remains ambiguous")
     assert "scan the computer" not in lowered
     assert "file extension" not in lowered
     print("smoke_ambiguous_local_file_location_contract: PASS")

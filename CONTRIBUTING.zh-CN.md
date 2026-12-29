@@ -13,20 +13,14 @@
 ## 开发环境
 
 ```bash
-git clone https://github.com/01ny-yzx/horizon-runtime.git
-cd horizon-runtime
+git clone https://github.com/01ny-yzx/horizon-harness.git
+cd horizon-harness
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-cp .env.example .env
 ```
 
-如需修改前端：
-
-```bash
-cd frontend
-npm install
-```
+请使用 Python 3.11 或更高版本。运行源码检查无需模型密钥和本地 `.env` 文件。复现 Python 3.12 持续集成环境的方法见[开发指南](docs/development.zh-CN.md#验证)。
 
 不要提交真实凭据、`.env`、本地 MCP 配置、Runtime 数据、浏览器产物或构建输出。
 
@@ -34,27 +28,26 @@ npm install
 
 1. 从 `main` 创建新分支。
 2. 遵循项目现有目录结构和命名风格。
-3. 保持 Runtime 策略的确定性；metrics 和 trace 只能用于观察。
-4. 行为修改应新增或更新对应的 Smoke。
+3. 保持运行策略的确定性，指标和跟踪记录只用于观察。
+4. 行为修改应补充对应的单元测试 `tests/test_*.py` 或集成检查 `scripts/smoke_*.py`。
 5. 不要在同一个 Pull Request 中混入无关清理。
 
 ## 验证
 
-先运行与修改直接相关的检查。提交 Pull Request 前，建议完成：
+开发时运行 `python scripts/run_checks.py`。提交 Pull Request 前，建议在仓库根目录运行以下检查。
 
 ```bash
 python scripts/check_git_safety.py
-for test in scripts/smoke_*.py; do python "$test" || exit 1; done
-python evals/run_evals.py
-python -m compileall -q core tools prompts workflows providers api desktop cloud_mcp scripts evals
+python scripts/run_checks.py --full
 git diff --check
 ```
 
-前端修改还需要运行：
+修改官网或安装器时，请使用 Node.js 22.12 或更高版本运行以下检查。
 
 ```bash
-cd frontend
-npm run build
+node --test distribution/tests/npm.test.cjs
+npm ci --prefix frontend
+npm run build --prefix frontend
 ```
 
 ## Pull Request 内容

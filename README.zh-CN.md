@@ -84,7 +84,7 @@ py -3.12 -m venv .venv
 
 ## 文档
 
-[使用指南](docs/usage.zh-CN.md) · [开发指南](docs/development.zh-CN.md) · [架构说明](docs/architecture.zh-CN.md)
+[使用指南](docs/usage.zh-CN.md) · [开发指南](docs/development.zh-CN.md) · [架构说明](docs/architecture.zh-CN.md) · [运行测试](docs/development.zh-CN.md#验证)
 
 ## 参与贡献
 

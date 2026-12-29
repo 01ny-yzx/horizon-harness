@@ -29,6 +29,8 @@ curl -X POST http://127.0.0.1:8000/chat \
 | GET / POST | `/session` | List / create sessions |
 | GET | `/session/active` | Sessions executing in this process |
 | GET | `/session/{id}` | Identity and saved directory |
+| DELETE | `/session/{id}` | Delete an idle session, returns 409 while busy |
+| GET / PUT | `/session/{id}/model` | Read the selection or change the connection and model while idle |
 | GET | `/session/{id}/context` | Canonical model-visible messages |
 | GET | `/session/{id}/transcript` | User-facing messages and outcomes |
 | GET | `/session/{id}/history` | Durable event history |
@@ -43,15 +45,14 @@ Session requests use the service's workspace identity and ownership checks. Hist
 
 ## Web interface
 
-The `frontend` directory contains the public Horizon product and download website. It runs independently of the API:
+The `frontend` directory contains the public Horizon product and download website. It runs independently of the API.
 
 ```bash
-cd frontend
-npm install
-npm run dev
+npm ci --prefix frontend
+npm run dev --prefix frontend
 ```
 
-Website development requires Node.js 22.12+. Run `npm run build` to generate static files in `frontend/dist`. The previous agent GUI has been removed; the website only reads public GitHub release metadata and does not access local API keys or sessions. See [website notes](../frontend/README.md).
+Website development requires Node.js 22.12+. Run `npm run build --prefix frontend` to generate static files in `frontend/dist`. The website only reads public GitHub release metadata and does not access local API keys or sessions. See [website notes](../frontend/README.md).
 
 ## Legacy CLI
 
@@ -66,7 +67,7 @@ This creates a durable session and waits synchronously for each turn's final out
 TUI model and search setup normally does not require editing `.env`. For development or advanced settings:
 
 ```bash
-cp .env.example .env
+test -f .env || cp .env.example .env
 ```
 
 Keep local credentials in the ignored `.env` file or app-managed connection files. [`.env.example`](../.env.example) is the configuration reference.
@@ -79,11 +80,12 @@ Keep local credentials in the ignored `.env` file or app-managed connection file
 | `API_AUTH_ENABLED`, `API_KEYS` | Service API authentication |
 | `HORIZON_USER_DATA_ROOT` | Override the local data directory |
 | `WEB_SEARCH_PROVIDER` | Search provider selection |
+| `BROWSER_CHANNEL` | Set to `chrome` to use an installed Google Chrome. Leave empty for Playwright Chromium. |
 | `MCP_ENABLED` | Optional local MCP management/runtime configuration |
 
 Local MCP lifecycle/registry infrastructure does not mean arbitrary MCP tools are currently available to the model: AgentLoop builds its normal tool surface from repository-local schemas. Cloud MCP remains preview infrastructure. Do not advertise either as complete remote-tool execution support.
 
-For optional browser tools:
+For optional browser tools, install Playwright. Skip the second command if you use installed Chrome.
 
 ```bash
 python -m pip install -r requirements-browser.txt
@@ -92,26 +94,27 @@ python -m playwright install chromium
 
 ## Validation
 
-Repository safety check:
+Use Python 3.11 or later and Git. From the repository root, run the quick checks during development and the full checks before a pull request.
 
 ```bash
+python scripts/run_checks.py
+python scripts/run_checks.py --full
 python scripts/check_git_safety.py
+git diff --check
 ```
 
-Focused offline TUI checks:
+The quick run discovers `tests/test_*.py` and checks the queue, first turn, final answer, host permissions and TUI. The full run adds the other source checks in `scripts/smoke_*.py` and the [behavioral evals](../evals/run_evals.py). Native downloads and installation channels require built archives and run in [native-bundles.yml](../.github/workflows/native-bundles.yml).
+
+Each check gets a temporary source copy, home and data directory. The runner excludes local credentials and blocks external Python socket connections while allowing loopback. Browser evals simulate Playwright. No real browser or model key is required. The runner does not isolate arbitrary subprocesses at the OS level.
+
+[Source CI](../.github/workflows/checks.yml) runs quick checks on Python 3.11 with `requirements.txt`, full checks on 3.12 with pinned runtime versions, and the website build and npm installer tests on Node.js 22. In a fresh Python 3.12 virtual environment, reproduce the full Python job with these commands.
 
 ```bash
-python -m unittest scripts.smoke_tui_ui scripts.smoke_tui_queue scripts.smoke_tui_shortcuts scripts.smoke_tui_copy_selection -q
+python -m pip install -r requirements.txt -c requirements-constraints-py312.txt
+python scripts/run_checks.py --full
 ```
 
-Durable queue / session checks:
-
-```bash
-PYTHONPATH=. python scripts/smoke_session_queue_controls.py
-PYTHONPATH=. python scripts/smoke_session_runtime.py
-```
-
-The suite is organized primarily as `scripts/smoke_*.py`, not a single exhaustive pytest suite. Check a script's environment and optional dependencies before selecting broader tests. Behavioral evals are in [evals/run_evals.py](../evals/run_evals.py).
+The [constraints file](../requirements-constraints-py312.txt) records the tested Python 3.12 runtime versions and the command to refresh them. Browser and build dependencies remain optional. The exported source ZIP includes the runner and its checks. Run Git checks from the checkout.
 
 ## Contributing and security
 

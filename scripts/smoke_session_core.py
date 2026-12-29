@@ -20,6 +20,7 @@ if str(ROOT) not in sys.path:
 
 from core.database import DatabaseService
 from core.agent_factory import build_agent_for_workspace
+from core.agent_access_policy import access_mode_scope
 from core.mcp_registry import MCPRegistry
 from core.mcp_runtime import MCPRuntimeStatus
 from core.session import (
@@ -325,7 +326,9 @@ def main() -> None:
         test_independent_sessions_and_store(root / "store.db", root)
         test_projector_failure_rolls_back(root / "rollback.db", root)
         test_concurrent_explicit_identity(root / "concurrent.db", root)
-        test_agent_factory_binds_durable_session(root)
+        # Let the switch reach the session guard instead of the read-only filter.
+        with access_mode_scope("full_access"):
+            test_agent_factory_binds_durable_session(root)
     print("smoke_session_core ok")
 
 

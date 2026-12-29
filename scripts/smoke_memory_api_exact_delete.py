@@ -44,9 +44,8 @@ def test_import_and_static_contract() -> None:
     production_files = [
         ROOT / "api" / "routes" / "memory.py",
         ROOT / "api" / "schemas.py",
-        ROOT / "frontend" / "src" / "types" / "api.ts",
-        ROOT / "frontend" / "src" / "api" / "client.ts",
-        ROOT / "frontend" / "src" / "components" / "MemoryPanel.tsx",
+        *(ROOT / "frontend" / "src").rglob("*.ts"),
+        *(ROOT / "frontend" / "src").rglob("*.tsx"),
     ]
     joined = "\n".join(path.read_text(encoding="utf-8") for path in production_files)
     for retired in (
@@ -56,7 +55,9 @@ def test_import_and_static_contract() -> None:
         "forgetMemory",
     ):
         assert retired not in joined
-    assert "keyword" not in (ROOT / "frontend" / "src" / "components" / "MemoryPanel.tsx").read_text(encoding="utf-8")
+    for request in (DeleteMemoryReferenceRequest, DeleteProjectInstructionRequest,
+                    DeleteUserPreferenceRequest, ClearMemoryTypeRequest):
+        assert "keyword" not in request.model_fields
 
     routes = {route.path for route in memory_routes.router.routes}
     assert "/memory/forget" not in routes

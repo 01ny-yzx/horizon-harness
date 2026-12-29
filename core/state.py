@@ -11,11 +11,21 @@ from __future__ import annotations
 from core.working_directory import get_working_directory
 import uuid
 from dataclasses import asdict, dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, cast, get_args
 
 from core.task_profile import TaskProfile
 
 StepStatus = Literal["pending", "running", "completed", "failed", "skipped"]
+TaskOutcomeStatus = Literal[
+    "completed", "partially_completed", "blocked", "stopped", "failed", "incomplete_evidence",
+]
+_OUTCOMES = get_args(TaskOutcomeStatus)
+
+
+def normalize_task_outcome(status: object) -> TaskOutcomeStatus:
+    """Never interpret absent or unrecognized evidence as a successful run."""
+    return cast(TaskOutcomeStatus, status) if status in _OUTCOMES else "incomplete_evidence"
+
 
 
 @dataclass
@@ -107,6 +117,33 @@ class TaskState:
     rag_retrieval_failures: list[dict[str, Any]] = field(default_factory=list)
     file_output_completed: bool = False
     file_output_result: dict[str, Any] | None = None
+
+    @property
+    def outcome_status(self) -> TaskOutcomeStatus:
+        """Keep a single outcome for session execution, trace and historical summaries."""
+        return normalize_task_outcome(self.metadata.get("task_outcome_status"))
+
+    @outcome_status.setter
+    def outcome_status(self, status: str) -> None:
+        self.metadata["task_outcome_status"] = normalize_task_outcome(status)
+
+    def finalize_outcome(self) -> TaskOutcomeStatus:
+        """Publish a normalized outcome even when the run supplied no evidence."""
+        outcome = self.outcome_status
+        self.metadata["task_outcome_status"] = outcome
+        return outcome
+
+    def begin_tool_batch(self, call_ids: list[str]) -> None:
+        """Count distinct calls across turns but track every delivery in this batch."""
+        known = self.metadata.get("structured_tool_call_ids")
+        if not isinstance(known, list):
+            known = []
+            self.metadata["structured_tool_call_ids"] = known
+        for call_id in call_ids:
+            if call_id and call_id not in known:
+                known.append(call_id)
+        self.metadata["structured_tool_call_count"] = len(known)
+        self.metadata["pending_tool_call_count"] = len(call_ids)
 
     @classmethod
     def create(

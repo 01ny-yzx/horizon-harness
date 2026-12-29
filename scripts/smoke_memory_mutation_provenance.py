@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -267,9 +266,11 @@ def test_task_history_and_surface() -> None:
         risk = get_tool_risk_metadata(name)
         assert risk is not None and risk.side_effect and risk.mutates_state
     assert "memory_delete_result" not in TaskState.__dataclass_fields__
-    finish_source = inspect.getsource(AgentLoop._finish_with_trace)
-    assert "memory_delete_result" not in finish_source
-    assert 'task_outcome_status") == "completed"' in finish_source
+    # A successful delete cannot mask a failed task, or vice versa.
+    for status, deleted in (("failed", True), ("completed", False)):
+        state = _history_state([], status=status)
+        state.metadata["memory_delete_result"] = {"success": deleted}
+        assert summary_loop._build_task_summary(state, "done")["result"] == status
 
 
 def main() -> None:

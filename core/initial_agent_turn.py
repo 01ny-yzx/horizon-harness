@@ -11,18 +11,17 @@ from core.initial_tool_surface import (
     InitialToolSurfaceDecision,
     initial_agent_turn_tools,
 )
+from core.message_validator import message_tool_calls, tool_call_id_error
 from core.runtime_metrics import RuntimeMetrics
 from core.state import PlanStep, TaskState
 from core.task_profile import TaskProfile
 from core.tool_boundary import detect_raw_tool_text
 from core.tool_call_grants import register_tool_call_grant
-from core.tool_schema_scope import schema_tool_name
 from core.tool_spec import ToolKind
 from core.unicode_safety import sanitize_unicode
 from providers.base import call_llm_chat_result, extract_provider_metadata
 from providers.openai_compatible import LLMProviderError, is_context_overflow_failure
 from tools.registry import get_executable_tool_name
-
 
 InitialAgentTurnMode = Literal["direct_answer", "tool_calls", "terminal_failure"]
 
@@ -213,7 +212,7 @@ def parse_initial_agent_turn(
 
     surface = tuple(_dedupe(surface_tool_names))
     content = _message_content(assistant_message).strip()
-    tool_calls = tuple(_message_tool_calls(assistant_message))
+    tool_calls = tuple(message_tool_calls(assistant_message))
     provider_metadata = extract_provider_metadata(assistant_message)
     if not tool_calls:
         raw_tool_text = detect_raw_tool_text(content, tool_names=surface)
@@ -229,12 +228,16 @@ def parse_initial_agent_turn(
             provider_metadata=provider_metadata,
         )
 
+    id_error = tool_call_id_error(tool_calls)
+    if id_error:
+        return _model_output_failure(surface, id_error, id_error, provider_metadata)
+
     parsed_calls: list[tuple[Any, str, dict[str, Any], str]] = []
     for call in tool_calls:
         name = _tool_call_name(call)
         call_id = _tool_call_id(call)
         arguments, error = _tool_call_arguments(call)
-        if not name or not call_id or error:
+        if not name or error:
             return _model_output_failure(surface, "invalid_structured_tool_call", error or "missing_tool_call_identity", provider_metadata)
         parsed_calls.append((call, name, arguments, call_id))
 
@@ -594,11 +597,6 @@ def _normalize_capability(value: str) -> str:
 def _message_content(message: Any) -> str:
     value = message.get("content") if isinstance(message, dict) else getattr(message, "content", "")
     return str(value or "")
-
-
-def _message_tool_calls(message: Any) -> list[Any]:
-    value = message.get("tool_calls") if isinstance(message, dict) else getattr(message, "tool_calls", None)
-    return list(value or [])
 
 
 def _tool_call_id(call: Any) -> str:
